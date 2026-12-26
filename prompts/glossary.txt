@@ -1,0 +1,11 @@
+Book title: {book_title}
+
+Previous text:
+{overlap_text}
+
+Reference the following translations:
+{glossary_lines}
+
+Translate the following text into {target_language}. Note that you must ONLY output the translated result without any additional explanation:
+
+{source_text}

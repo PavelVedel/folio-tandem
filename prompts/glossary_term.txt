@@ -1,0 +1,9 @@
+[Background Information]
+Book: {book_title}
+Term: {term_en}
+This term appears in the book as follows:
+{contexts}
+
+Translate the term "{term_en}" into {target_language} for this book.
+Use the contexts above. Note that you should only output the translated term without any additional explanation:
+{term_en}

@@ -1,0 +1,20 @@
+[Book title]
+{book_title}
+
+[Background Information]
+Previous original text:
+{previous_original}
+
+Previous translated text:
+{previous_translation}
+
+[Translation task]
+The current source text may be a fragment that continues the previous original text because a sentence was split across PDF lines or blocks.
+Translate only the current source text.
+Do not repeat or rewrite the previous translation.
+If the current source text continues the previous original text, the translation must grammatically continue the previous translated text.
+If the current source text starts a new sentence or paragraph, translate it as a new sentence or paragraph.
+Please translate the following text into {target_language}, taking the provided background information into consideration. Note that you should only output the translated result without any additional explanation:
+
+[Source Text]
+{source_text}

@@ -1,0 +1,55 @@
+# Local LM Studio settings for folio-tandem.
+# The server must already be running at base_url.
+
+[server]
+base_url = "http://127.0.0.1:1234"
+timeout_sec = 120
+
+[model]
+# Hy-MT3-7B Q4_K_M is about 5.15 GB. On an 8 GB GPU keep context and batch modest.
+# Official max_context is 8192; 4096 is enough for one paragraph plus overlap.
+id = "hy-mt3-7b"
+context_length = 4096
+flash_attention = true
+eval_batch_size = 512
+
+[inference]
+temperature = 0.7
+top_p = 0.6
+top_k = 20
+repeat_penalty = 1.05
+# One paragraph is short. 4096 lets a stuck reply run too long and load the machine.
+max_tokens = 1024
+
+[translation]
+source_language = "English"
+target_language = "Russian"
+# Full book is the default now that the prompt is accepted.
+page_from = 1
+page_to = 626
+# 0 = translate one segment at a time. Raise later to compare quality.
+batch_size = 1
+# Previous source segments sent as background for the glossary prompt.
+context_overlap = 3
+# If true, overlap also includes the already translated previous segments.
+overlap_with_translation = true
+# If true, previous original and previous translation are two labeled sections.
+sectioned_overlap_prompt = true
+# Default accepted 7B prompt. For a continuation experiment use prompts/context_continue.txt.
+prompt_file = "prompts/context_sections.txt"
+# 0 = translate one segment. 5 = send current plus next segments joined by ||| and keep only the first translation.
+delimiter_window = 0
+# If true, Qwen first groups split PDF segments, then Hy-MT translates the groups.
+combine_before_translate = true
+
+[glossary]
+# Mechanical candidates are collected from the whole book.
+page_from = 1
+page_to = 626
+min_frequency = 5
+# 0 = keep every mechanical candidate. Qwen later decides what is a real term.
+max_terms = 0
+neighbor_segments = 2
+review_model = "qwen/qwen3-4b-2507"
+review_temperature = 0.2
+review_max_tokens = 256

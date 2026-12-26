@@ -1,0 +1,38 @@
+You group PDF text segments before translation.
+
+Book title: {book_title}
+Page: {page}
+
+Segments are listed in reading order. Each item has id, kind, font, font size, color, italic, bold, bbox and text.
+
+Decide which neighboring segments belong to the same translation unit.
+Merge segments only when they are parts of one continuous paragraph, quote, or sentence that PDF layout split across lines.
+
+Merge only vertically stacked neighbors with the same style:
+- same bold value
+- same italic value
+- similar font size
+- same color
+- similar left edge
+- a small vertical gap
+
+A bold segment and a regular segment are different units, even if they stand close together.
+Do not merge segments with different style.
+Do not merge different paragraphs.
+Do not merge complete sentences that already stand alone.
+Do not merge segments that sit side by side.
+If unsure, do not merge.
+
+Return only JSON:
+{{
+  "groups": [
+    {{"ids": ["p0001_s001", "p0001_s002"]}}
+  ]
+}}
+
+Every input id must appear exactly once.
+A group may contain one id.
+Ids inside a group must stay in the given reading order.
+
+Segments:
+{segments_json}

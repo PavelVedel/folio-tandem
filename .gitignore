@@ -179,3 +179,16 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+
+
+## Specific
+# Input files
+input/*
+!input/.gitkeep
+
+# Local databases, extracted PDF dumps and comparison reports
+data/*
+!data/.gitkeep
+
+# Temporary files
+_tmp/*

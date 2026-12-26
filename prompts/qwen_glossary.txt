@@ -1,0 +1,37 @@
+You are building a glossary for one book. The same instructions apply to any book.
+
+Book title: {book_title}
+Candidate term: {term_en}
+How often it appears: {frequency}
+
+Contexts from the book:
+{contexts}
+
+Decide whether this candidate is a glossary term for this book.
+A glossary term is a repeated concept, name, title, method, or abbreviation whose wording should stay stable in the translation.
+
+These are not glossary terms:
+- ordinary words
+- table-of-contents labels
+- chapter, section, exhibit, figure, table, or case-study labels
+- running heads
+- accidental word pairs copied from a heading or sentence
+
+If the candidate is only a label such as Exhibit, Figure, Table, Chapter, or Case Study, set is_term to false.
+If the candidate is two ordinary words that became neighbors only because short words were dropped, set is_term to false.
+A high frequency is not enough. If the candidate only marks the structure of the book, reject it.
+
+Prefer keeping the original English form.
+Keep English when the candidate is a title, product, company, person, place, method name, abbreviation, or a technical term that is commonly left in English.
+Translate only when there is a clear, standard equivalent in the target language and that equivalent should be used the same way every time.
+
+If the same concept appears in singular and plural, use one consistent form.
+Do not invent a new translation for a variant of the same term.
+
+Return ONLY JSON with this shape:
+{{
+  "is_term": true or false,
+  "keep_original": true or false,
+  "term_ru": "original term or stable translation",
+  "reason": "short reason"
+}}
