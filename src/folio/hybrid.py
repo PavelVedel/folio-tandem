@@ -165,20 +165,31 @@ def block_rotate(spans: list[dict]) -> int:
     return 0
 
 
-def load_docling_items(pdf_path: Path, pages: list[int]) -> dict[int, list[dict]]:
+def make_docling_converter():
     from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import PdfPipelineOptions
     from docling.document_converter import DocumentConverter, PdfFormatOption
-    from docling_core.types.doc.common.content_layer import ContentLayer
 
     options = PdfPipelineOptions()
     options.do_ocr = False
     options.do_table_structure = True
     options.accelerator_options = AcceleratorOptions(num_threads=4, device=AcceleratorDevice.CPU)
-    converter = DocumentConverter(
+    print("Loading Docling once on CPU, OCR off …")
+    return DocumentConverter(
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
     )
+
+
+def load_docling_items(
+    pdf_path: Path,
+    pages: list[int],
+    converter=None,
+) -> dict[int, list[dict]]:
+    from docling_core.types.doc.common.content_layer import ContentLayer
+
+    if converter is None:
+        converter = make_docling_converter()
 
     found: dict[int, list[dict]] = {}
     with pymupdf.open(pdf_path) as doc:
@@ -655,9 +666,10 @@ def run_hybrid_experiment(
     outputs = []
     progress = Progress(len(pending), page_to=pages[-1] if pages else None)
     print(f"Hybrid pages: {len(pending)} of {len(pages)}, pages left {len(pending)}")
+    converter = make_docling_converter() if pending else None
     for page in pending:
         page_started = time.perf_counter()
-        docling_pages = load_docling_items(pdf_path, [page])
+        docling_pages = load_docling_items(pdf_path, [page], converter=converter)
         extracted = extract_hybrid_page(pdf_path, page, docling_pages[page])
         print(f"\n=== page {page}: {len(extracted['blocks'])} hybrid blocks ===")
         for block in extracted["blocks"]:
@@ -878,9 +890,10 @@ def run_hybrid_book(
     if pending_extract:
         progress = Progress(len(pending_extract), page_to=end)
         print(f"Extracting {len(pending_extract)} pages, pages left {len(pending_extract)}")
+        converter = make_docling_converter()
         for page in pending_extract:
             started = time.perf_counter()
-            docling_pages = load_docling_items(pdf_path, [page])
+            docling_pages = load_docling_items(pdf_path, [page], converter=converter)
             extracted = extract_hybrid_page(pdf_path, page, docling_pages[page])
             save_page_state(
                 work_dir,
