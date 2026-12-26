@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
 from folio.config import AppConfig
 from folio.llm import chat, ensure_named_model
+from folio.progress import Progress
 from folio.prompts import qwen_glossary_prompt
 from folio.store import connect, init_schema
 
@@ -441,11 +443,17 @@ def review_candidates_with_qwen(db_path: Path, config: AppConfig, glossary_run_i
         key=lambda items: (-max(int(item["frequency"]) for item in items), items[0]["term_en"]),
     )
 
-    model_key = ensure_named_model(config, config.glossary_review_model)
+    model_key = ensure_named_model(
+        config,
+        config.glossary_review_model,
+        context_length=config.combiner_context_length,
+    )
     print(f"Qwen: {model_key}")
     print(f"Groups to review: {len(grouped)}")
     reviewed = 0
+    progress = Progress(len(grouped))
     for index, items in enumerate(grouped, start=1):
+        item_started = time.perf_counter()
         items = sorted(items, key=lambda item: (-int(item["frequency"]), item["term_en"]))
         item = items[0]
         evidence = json.loads(item["evidence_json"])
@@ -509,6 +517,8 @@ def review_candidates_with_qwen(db_path: Path, config: AppConfig, glossary_run_i
             conn.commit()
         finally:
             conn.close()
+        progress.mark(time.perf_counter() - item_started)
+        print(f"    {progress.line()}")
     return reviewed
 
 

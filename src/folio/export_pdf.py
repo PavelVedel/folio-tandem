@@ -5,10 +5,12 @@ from __future__ import annotations
 import html
 import json
 import re
+import time
 from pathlib import Path
 
 import pymupdf
 
+from folio.progress import Progress
 from folio.store import connect, init_schema
 
 
@@ -391,8 +393,12 @@ def export_translated_pdf(
         by_page.setdefault(page, []).append(segment)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    last_page = page_to or max(by_page, default=1)
+    progress = Progress(len(by_page), page_to=last_page)
+    print(f"Exporting PDF pages: {len(by_page)}, pages left {len(by_page)}")
     with pymupdf.open(pdf_path) as doc:
         for page_number, page_segments in by_page.items():
+            page_started = time.perf_counter()
             page = doc[page_number - 1]
             right_limit = content_right(page)
             background = page.get_pixmap(alpha=False)
@@ -436,6 +442,10 @@ def export_translated_pdf(
                     bold_fontfile=FONT_FALLBACKS["bold"],
                     leading_bold_sentences=leading_bold_sentence_count(style),
                 )
+            progress.mark(time.perf_counter() - page_started)
+            print(
+                f"  export page {page_number}/{last_page} | {progress.line(page=page_number)}"
+            )
         if page_from is None and page_to is None:
             doc.save(output_path, garbage=4, deflate=True)
         else:
@@ -493,8 +503,12 @@ def export_combined_pdf(
         )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    last_page = page_to or max(by_page, default=1)
+    progress = Progress(len(by_page), page_to=last_page)
+    print(f"Exporting combined PDF pages: {len(by_page)}, pages left {len(by_page)}")
     with pymupdf.open(pdf_path) as doc:
         for page_number, page_groups in by_page.items():
+            page_started = time.perf_counter()
             page = doc[page_number - 1]
             right_limit = content_right(page)
             background = page.get_pixmap(alpha=False)
@@ -534,6 +548,10 @@ def export_combined_pdf(
                     bold_fontfile=FONT_FALLBACKS["bold"],
                     leading_bold_sentences=leading_bold_sentence_count(style),
                 )
+            progress.mark(time.perf_counter() - page_started)
+            print(
+                f"  export page {page_number}/{last_page} | {progress.line(page=page_number)}"
+            )
         if page_from is None and page_to is None:
             doc.save(output_path, garbage=4, deflate=True)
         else:

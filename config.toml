@@ -13,6 +13,10 @@ context_length = 4096
 flash_attention = true
 eval_batch_size = 512
 
+[combiner]
+# Qwen sees a whole page of blocks. Dense diagram pages need more than 4096 tokens.
+context_length = 8192
+
 [inference]
 temperature = 0.7
 top_p = 0.6
@@ -39,8 +43,12 @@ sectioned_overlap_prompt = true
 prompt_file = "prompts/context_sections.txt"
 # 0 = translate one segment. 5 = send current plus next segments joined by ||| and keep only the first translation.
 delimiter_window = 0
+# hybrid = Docling boxes + PyMuPDF text/style. ingest = old PDF segments.
+layout = "hybrid"
 # If true, Qwen first groups split PDF segments, then Hy-MT translates the groups.
 combine_before_translate = true
+# Default answer for book.bat: rewrite old combiner groups instead of resuming them.
+rewrite_combine = false
 
 [glossary]
 # Mechanical candidates are collected from the whole book.
@@ -50,6 +58,6 @@ min_frequency = 5
 # 0 = keep every mechanical candidate. Qwen later decides what is a real term.
 max_terms = 0
 neighbor_segments = 2
-review_model = "qwen/qwen3-4b-2507"
+review_model = "qwen/qwen3-8b"
 review_temperature = 0.2
 review_max_tokens = 256

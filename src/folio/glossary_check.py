@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from folio.config import AppConfig
@@ -15,6 +16,7 @@ from folio.glossary import (
     term_group_key,
 )
 from folio.llm import chat, ensure_named_model
+from folio.progress import Progress
 from folio.prompts import qwen_glossary_prompt
 from folio.store import connect, init_schema
 
@@ -232,10 +234,17 @@ def run_glossary_check(db_path: Path, config: AppConfig) -> int:
     else:
         print("Context: rewired and talent bench have paragraphs and neighboring text")
 
-    model_key = ensure_named_model(config, config.glossary_review_model)
+    model_key = ensure_named_model(
+        config,
+        config.glossary_review_model,
+        context_length=config.combiner_context_length,
+    )
     print(f"Qwen: {model_key}")
     failed = len(context_errors)
+    progress = Progress(len(CASES))
+    print(f"Glossary cases to check: {len(CASES)}")
     for case in CASES:
+        item_started = time.perf_counter()
         result = review_case(config, model_key, book_title, candidates, case)
         mark = "PASS" if result["ok"] else "FAIL"
         decision = result["decision"] or {}
@@ -250,5 +259,7 @@ def run_glossary_check(db_path: Path, config: AppConfig) -> int:
             print(f"       {result['detail']}")
             if decision.get("reason"):
                 print(f"       reason: {decision['reason']}")
+        progress.mark(time.perf_counter() - item_started)
+        print(f"       {progress.line()}")
     print(f"Result: {len(CASES) - (failed - len(context_errors))}/{len(CASES)} terms, context errors: {len(context_errors)}")
     return 1 if failed else 0

@@ -16,6 +16,7 @@ from folio.glossary import (
     load_source_segments,
 )
 from folio.llm import chat, ensure_model_loaded
+from folio.progress import Progress
 from folio.prompts import (
     CONTEXT_SUMMARY_PROMPT_FILE,
     PROMPT_VERSION,
@@ -34,17 +35,6 @@ from folio.validate import status_from_checks, validate_translation
 
 
 TRANSLATABLE = {"paragraph", "heading"}
-
-
-def format_duration(seconds: float) -> str:
-    total = max(0, int(seconds))
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours:
-        return f"{hours}h {minutes:02d}m"
-    if minutes:
-        return f"{minutes}m {secs:02d}s"
-    return f"{secs}s"
 
 
 def term_occurs(term: str, source: str) -> bool:
@@ -250,7 +240,7 @@ def retry_failed(db_path: Path, config: AppConfig, run_id: int) -> int:
             dict(row)
             for row in conn.execute(
                 """
-                SELECT s.id, s.source_text
+                SELECT s.id, s.page, s.source_text
                 FROM translations t
                 JOIN segments s ON s.id = t.segment_id
                 WHERE t.run_id = ? AND t.status = 'failed'
@@ -269,7 +259,10 @@ def retry_failed(db_path: Path, config: AppConfig, run_id: int) -> int:
 
     model_key = ensure_model_loaded(config)
     repaired = 0
-    for segment in failed:
+    progress = Progress(len(failed))
+    print(f"Retrying failed segments: {len(failed)}")
+    for index, segment in enumerate(failed, start=1):
+        item_started = time.perf_counter()
         source = segment["source_text"]
         pairs = applicable_terms(source, glossary) if use_glossary else []
         prompt = build_prompt(
@@ -340,7 +333,11 @@ def retry_failed(db_path: Path, config: AppConfig, run_id: int) -> int:
             conn.commit()
         finally:
             conn.close()
-        print(f"  retry {segment['id']} {status}")
+        progress.mark(time.perf_counter() - item_started)
+        print(
+            f"  retry {index}/{len(failed)} {segment['id']} {status}"
+            f" | {progress.line(page=int(segment['page']) if segment.get('page') is not None else None)}"
+        )
         if status != "failed":
             repaired += 1
     return repaired
@@ -454,18 +451,12 @@ def translate_pages(
     total = len(segments)
     context_index = {segment["id"]: index for index, segment in enumerate(context_segments)}
     run_translations = dict(saved_translations)
-    conn = connect(db_path)
-    try:
-        started_raw = conn.execute(
-            "SELECT started_at FROM runs WHERE id = ?",
-            (run_id,),
-        ).fetchone()["started_at"]
-    finally:
-        conn.close()
-    run_started = datetime.fromisoformat(started_raw)
-    if run_started.tzinfo is None:
-        run_started = run_started.replace(tzinfo=timezone.utc)
-    recent_durations: list[float] = []
+    remaining = [segment for segment in segments if segment["id"] not in done_ids]
+    progress = Progress(len(remaining), page_to=page_to)
+    print(
+        f"Translating {len(remaining)} of {total} segments on pages {page_from}-{page_to}, "
+        f"pages left {page_to - page_from + 1}"
+    )
     for index, segment in enumerate(segments):
         if segment["id"] in done_ids:
             continue
@@ -597,17 +588,11 @@ def translate_pages(
             conn.close()
         run_translations[segment["id"]] = translated
 
-        recent_durations.append(time.perf_counter() - segment_started)
-        if len(recent_durations) > 30:
-            recent_durations.pop(0)
-        elapsed = (datetime.now(timezone.utc) - run_started).total_seconds()
-        left = total - (index + 1)
-        avg = sum(recent_durations) / len(recent_durations)
-        eta = avg * left
+        progress.mark(time.perf_counter() - segment_started)
         print(
             f"  {index + 1}/{total} {segment['id']} {status}"
             + (f" ({latency_ms} ms)" if latency_ms is not None else "")
-            + f" | elapsed {format_duration(elapsed)} | remaining ~{format_duration(eta)}"
+            + f" | {progress.line(page=int(segment['page']))}"
         )
 
     conn = connect(db_path)
@@ -722,12 +707,21 @@ def translate_combined_pages(
     ]
     run_translations: dict[str, str] = dict(saved_translations)
     total = len(groups)
-    started = datetime.now(timezone.utc)
+    remaining = sum(1 for group in groups if group["id"] not in saved_translations)
+    progress = Progress(remaining, page_to=page_to)
+    print(
+        f"Translating {remaining} of {total} groups on pages {page_from}-{page_to}, "
+        f"pages left {page_to - page_from + 1}"
+    )
     for index, group in enumerate(groups):
         source = group["source_text"]
         if group["id"] in saved_translations:
-            print(f"  {index + 1}/{total} {group['id']} skip")
+            print(
+                f"  {index + 1}/{total} {group['id']} skip"
+                f" | {progress.line(page=int(group['page']))}"
+            )
             continue
+        item_started = time.perf_counter()
         previous_original, previous_translation = previous_overlap_sections(
             context_segments,
             index,
@@ -786,11 +780,11 @@ def translate_combined_pages(
         finally:
             conn.close()
         run_translations[group["id"]] = translated
-        elapsed = (datetime.now(timezone.utc) - started).total_seconds()
+        progress.mark(time.perf_counter() - item_started)
         print(
             f"  {index + 1}/{total} {group['id']} {status}"
             + (f" ({latency_ms} ms)" if latency_ms is not None else "")
-            + f" | elapsed {format_duration(elapsed)}"
+            + f" | {progress.line(page=int(group['page']))}"
         )
         print(f"    {source[:90]}")
         print(f"    {translated[:90]}")

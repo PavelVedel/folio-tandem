@@ -11,10 +11,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
 
 import pymupdf
 
+from folio.progress import Progress
 from folio.store import BookExtract, Segment
 
 
@@ -164,7 +166,10 @@ def extract_pdf(pdf_path: Path) -> tuple[BookExtract, dict]:
         page_count = doc.page_count
         title = (doc.metadata or {}).get("title") or pdf_path.stem
 
+        progress = Progress(page_count, page_to=page_count)
+        print(f"Reading PDF pages: {page_count}, pages left {page_count}")
         for page_index, page in enumerate(doc, start=1):
+            page_started = time.perf_counter()
             # sort=True asks PyMuPDF for top-to-bottom, left-to-right order.
             page_dict = page.get_text("dict", sort=True)
             raw_pages.append(
@@ -216,6 +221,11 @@ def extract_pdf(pdf_path: Path) -> tuple[BookExtract, dict]:
                         font_size=None,
                         bbox=None,
                     )
+                )
+            progress.mark(time.perf_counter() - page_started)
+            if page_index == 1 or page_index == page_count or page_index % 25 == 0:
+                print(
+                    f"  ingest page {page_index}/{page_count} | {progress.line(page=page_index)}"
                 )
 
     extract = BookExtract(

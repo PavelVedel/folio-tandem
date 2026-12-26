@@ -1,5 +1,7 @@
 from folio.compare import highlight_against, render_compare_html
 from folio.glossary import extract_candidates, keep_original, looks_like_name, parse_qwen_decision, term_group_key
+from folio.combine import recover_groups
+from folio.progress import Progress, format_duration
 from folio.prompts import context_translate_prompt, default_translate_prompt, glossary_translate_prompt
 from folio.validate import status_from_checks, validate_translation
 
@@ -143,3 +145,66 @@ def test_compare_html_highlights_differences():
         "Книга состоит из шести разделов.",
         "Книга организована в шесть секций.",
     )
+
+
+def test_progress_line_shows_elapsed_remaining_and_pages_left():
+    assert format_duration(75) == "1m 15s"
+    progress = Progress(4, page_to=10)
+    progress.mark(2.0)
+    line = progress.line(page=3)
+    assert "elapsed" in line
+    assert "remaining ~" in line
+    assert "pages left 7" in line
+    timed = progress.line(page=3, total_started=progress.started)
+    assert "total" in timed
+
+
+def test_recover_groups_reads_ids_from_broken_json():
+    segments = [{"id": "p0011_s002"}, {"id": "p0011_s003"}, {"id": "p0011_s004"}]
+    raw = '''
+    {
+      "groups": [
+        {"ids": ["p0011_s002"]}
+        {"ids": ["p0011_s003", "p0011_s004"]}
+      ]
+    }
+    '''
+    assert recover_groups(raw, segments) == [["p0011_s002"], ["p0011_s003", "p0011_s004"]]
+
+
+def test_recover_groups_reads_hybrid_ids():
+    segments = [{"id": "p0240_h004"}, {"id": "p0240_h005"}, {"id": "p0040_h007a"}]
+    raw = '''
+    {
+      "groups": [
+        {"ids": ["p0240_h004", "p0240_h005"]}
+        {"ids": ["p0040_h007a"]}
+      ]
+    }
+    '''
+    assert recover_groups(raw, segments) == [["p0240_h004", "p0240_h005"], ["p0040_h007a"]]
+
+
+def test_merge_hybrid_groups_joins_stacked_lines():
+    from folio.hybrid import merge_hybrid_groups
+
+    blocks = [
+        {
+            "id": "p0240_h004",
+            "label": "text",
+            "bbox": [10.0, 10.0, 40.0, 20.0],
+            "source_text": "Product/solution",
+            "rotate": 0,
+        },
+        {
+            "id": "p0240_h005",
+            "label": "text",
+            "bbox": [12.0, 21.0, 30.0, 31.0],
+            "source_text": "owners",
+            "rotate": 0,
+        },
+    ]
+    merged = merge_hybrid_groups(blocks, [["p0240_h004", "p0240_h005"]])
+    assert len(merged) == 1
+    assert merged[0]["source_text"] == "Product/solution owners"
+    assert merged[0]["bbox"] == [10.0, 10.0, 40.0, 31.0]

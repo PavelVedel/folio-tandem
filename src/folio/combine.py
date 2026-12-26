@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,11 +13,14 @@ import pymupdf
 from folio.config import AppConfig
 from folio.glossary import load_book_title
 from folio.llm import chat, ensure_named_model
+from folio.progress import Progress
 from folio.prompts import combine_page_prompt
 from folio.store import connect, init_schema
 
 
 JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
+GROUP_IDS = re.compile(r'"ids"\s*:\s*\[(.*?)\]', re.DOTALL)
+SEGMENT_ID = re.compile(r"p\d{4}_s\d{3}")
 
 
 def load_page_segments(conn, page: int) -> list[dict]:
@@ -121,6 +125,22 @@ def parse_groups(text: str, segments: list[dict]) -> list[list[str]]:
     return groups
 
 
+def recover_groups(text: str, segments: list[dict]) -> list[list[str]]:
+    expected = [item["id"] for item in segments]
+    expected_set = set(expected)
+    groups = []
+    for match in GROUP_IDS.finditer(text):
+        ids = [item for item in re.findall(r'"([^"]+)"', match.group(1)) if item in expected_set]
+        if not ids:
+            ids = [item for item in SEGMENT_ID.findall(match.group(1)) if item in expected_set]
+        if ids:
+            groups.append(ids)
+    seen = [segment_id for group in groups for segment_id in group]
+    if not groups or seen != expected:
+        raise ValueError("Could not recover grouped ids from the model reply.")
+    return groups
+
+
 def join_group_text(segments_by_id: dict[str, dict], ids: list[str]) -> str:
     return " ".join(segments_by_id[segment_id]["source_text"].strip() for segment_id in ids)
 
@@ -195,8 +215,16 @@ def combine_pages(
             page: load_page_segments(conn, page)
             for page in range(page_from, page_to + 1)
         }
+        style_progress = Progress(len(pages), page_to=page_to)
+        print(f"Reading page styles: {len(pages)} pages, pages left {page_to - page_from + 1}")
         for page, segments in pages.items():
+            started = time.perf_counter()
             attach_text_style(source_path, page, segments)
+            style_progress.mark(time.perf_counter() - started)
+            if page == page_from or page == page_to or page % 25 == 0:
+                print(
+                    f"  style page {page}/{page_to} | {style_progress.line(page=page)}"
+                )
         combine_run_id = latest_combine_run_id(conn, int(book["id"]), page_from, page_to) if resume else None
         done_pages = combined_pages_done(conn, combine_run_id) if combine_run_id else set()
     finally:
@@ -211,8 +239,12 @@ def combine_pages(
         print(f"Combiner already finished: combine run #{combine_run_id}")
         return combine_run_id
 
-    model_key = ensure_named_model(config, config.glossary_review_model)
-    print(f"Qwen combiner: {model_key}")
+    model_key = ensure_named_model(
+        config,
+        config.glossary_review_model,
+        context_length=config.combiner_context_length,
+    )
+    print(f"Qwen combiner: {model_key}, context {config.combiner_context_length}")
 
     if combine_run_id is None:
         conn = connect(db_path)
@@ -247,32 +279,56 @@ def combine_pages(
     else:
         print(f"Resuming combine run #{combine_run_id}, pages left: {len(pending_pages)}")
 
+    qwen_total = sum(1 for page, segments in pages.items() if segments and page not in done_pages)
+    print(
+        f"Combiner pages {page_from}-{page_to}: "
+        f"{qwen_total} pages with text still to process, "
+        f"pages left {page_to - page_from + 1 - len(done_pages)}"
+    )
+    progress = Progress(qwen_total, page_to=page_to)
+
     for page, segments in pages.items():
         if page in done_pages:
             continue
         if not segments:
-            print(f"  page {page}: no text segments")
+            print(
+                f"  page {page}/{page_to}: no text segments | {progress.line(page=page)}"
+            )
             continue
+        page_started = time.perf_counter()
         prompt = combine_page_prompt(
             book_title=book_title,
             page=page,
             segments_json=segments_payload(segments),
         )
         raw = ""
-        try:
-            result = chat(
-                config,
-                prompt,
-                model_key=model_key,
-                temperature=config.glossary_review_temperature,
-                max_tokens=1024,
-            )
-            raw = result.text
-            groups = constrain_groups(parse_groups(raw, segments), {item["id"]: item for item in segments})
-            status = "ok"
-        except Exception as exc:
-            groups = singleton_groups(segments)
-            status = f"fallback: {exc}"
+        last_error = None
+        groups = singleton_groups(segments)
+        status = "fallback: no reply"
+        for attempt in range(1, 3):
+            try:
+                result = chat(
+                    config,
+                    prompt,
+                    model_key=model_key,
+                    temperature=config.glossary_review_temperature,
+                    max_tokens=2048,
+                )
+                raw = result.text
+                try:
+                    parsed = parse_groups(raw, segments)
+                except Exception:
+                    parsed = recover_groups(raw, segments)
+                groups = constrain_groups(parsed, {item["id"]: item for item in segments})
+                status = "ok" if attempt == 1 else "ok after retry"
+                last_error = None
+                break
+            except Exception as exc:
+                last_error = exc
+                groups = singleton_groups(segments)
+                status = f"fallback: {exc}"
+        if last_error is not None:
+            status = f"fallback: {last_error}"
         by_id = {item["id"]: item for item in segments}
         conn = connect(db_path)
         try:
@@ -296,12 +352,16 @@ def combine_pages(
         finally:
             conn.close()
         merged = sum(1 for ids in groups if len(ids) > 1)
-        print(f"  page {page}: {len(segments)} segments -> {len(groups)} groups, merged {merged} ({status})")
+        progress.mark(time.perf_counter() - page_started)
+        print(
+            f"  page {page}/{page_to}: {len(segments)} segments -> {len(groups)} groups, "
+            f"merged {merged} ({status}) | {progress.line(page=page)}"
+        )
         for ids in groups:
             if len(ids) > 1:
                 print(f"    {' + '.join(ids)}")
-        if status != "ok":
-            print(f"    raw: {raw[:300]}")
+        if not status.startswith("ok"):
+            print(f"    raw: {raw[:1200]}")
     return combine_run_id
 
 

@@ -17,6 +17,7 @@ class AppConfig:
     timeout_sec: int
     model_id: str
     context_length: int
+    combiner_context_length: int
     flash_attention: bool
     eval_batch_size: int
     temperature: float
@@ -34,7 +35,9 @@ class AppConfig:
     sectioned_overlap_prompt: bool
     prompt_file: str
     delimiter_window: int
+    layout: str
     combine_before_translate: bool
+    rewrite_combine: bool
     glossary_page_from: int
     glossary_page_to: int
     glossary_min_frequency: int
@@ -49,6 +52,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     server = raw["server"]
     model = raw["model"]
+    combiner = raw.get("combiner") or {}
     inference = raw["inference"]
     translation = raw["translation"]
     glossary = raw["glossary"]
@@ -57,6 +61,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         timeout_sec=int(server["timeout_sec"]),
         model_id=model["id"],
         context_length=int(model["context_length"]),
+        combiner_context_length=int(combiner.get("context_length") or 8192),
         flash_attention=bool(model["flash_attention"]),
         eval_batch_size=int(model.get("eval_batch_size", 512)),
         temperature=float(inference["temperature"]),
@@ -74,7 +79,9 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         sectioned_overlap_prompt=bool(translation.get("sectioned_overlap_prompt", False)),
         prompt_file=str(translation.get("prompt_file") or "prompts/context_sections.txt"),
         delimiter_window=int(translation.get("delimiter_window") or 0),
+        layout=str(translation.get("layout") or "hybrid"),
         combine_before_translate=bool(translation.get("combine_before_translate", True)),
+        rewrite_combine=bool(translation.get("rewrite_combine", False)),
         glossary_page_from=int(glossary["page_from"]),
         glossary_page_to=int(glossary["page_to"]),
         glossary_min_frequency=int(glossary["min_frequency"]),

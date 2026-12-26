@@ -1,2 +1,4 @@
 pymupdf==2.3
 pytest==9.2.0
+pdfplumber==0.11.11
+docling==2.159.2

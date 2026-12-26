@@ -93,7 +93,20 @@ def unload_loaded_llms(config: AppConfig, keep_key: str | None = None) -> None:
                 _request(config, "POST", "/api/v1/models/unload", {"instance_id": instance_id})
 
 
-def ensure_named_model(config: AppConfig, model_id: str) -> str:
+def loaded_context_length(model: dict) -> int | None:
+    for instance in model.get("loaded_instances") or []:
+        cfg = instance.get("config") or instance.get("load_config") or {}
+        if cfg.get("context_length") is not None:
+            return int(cfg["context_length"])
+    return None
+
+
+def ensure_named_model(
+    config: AppConfig,
+    model_id: str,
+    *,
+    context_length: int | None = None,
+) -> str:
     models = list_native_models(config)
     wanted = model_id.lower()
     keys = [str(model.get("key") or model.get("id") or "") for model in models]
@@ -110,17 +123,18 @@ def ensure_named_model(config: AppConfig, model_id: str) -> str:
     if key is None:
         raise LmStudioError(f"Model {model_id!r} was not found in LM Studio. Available: {keys}")
     current = next(model for model in models if (model.get("key") or model.get("id")) == key)
-    if model_is_loaded(current):
+    wanted_context = context_length or config.context_length
+    if model_is_loaded(current) and loaded_context_length(current) in {None, wanted_context}:
         return key
-    unload_loaded_llms(config, keep_key=key)
-    _request(config, "POST", "/api/v1/models/load", load_payload(config, key))
+    unload_loaded_llms(config)
+    _request(config, "POST", "/api/v1/models/load", load_payload(config, key, context_length=wanted_context))
     return key
 
 
-def load_payload(config: AppConfig, key: str) -> dict:
+def load_payload(config: AppConfig, key: str, *, context_length: int | None = None) -> dict:
     return {
         "model": key,
-        "context_length": config.context_length,
+        "context_length": context_length or config.context_length,
         "flash_attention": config.flash_attention,
         "eval_batch_size": config.eval_batch_size,
         "offload_kv_cache_to_gpu": True,
@@ -140,6 +154,10 @@ def ensure_model_loaded(config: AppConfig) -> str:
     return key
 
 
+def qwen_thinking_model(model_key: str) -> bool:
+    return "qwen3" in model_key.lower()
+
+
 def chat(
     config: AppConfig,
     user_prompt: str,
@@ -152,10 +170,13 @@ def chat(
     import time
 
     key = model_key or ensure_model_loaded(config)
+    prompt = user_prompt
+    if qwen_thinking_model(key) and "/no_think" not in prompt:
+        prompt = prompt.rstrip() + "\n/no_think"
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": user_prompt})
+    messages.append({"role": "user", "content": prompt})
     payload = {
         "model": key,
         "messages": messages,
@@ -165,6 +186,9 @@ def chat(
         "repeat_penalty": config.repeat_penalty,
         "max_tokens": config.max_tokens if max_tokens is None else max_tokens,
     }
+    if qwen_thinking_model(key):
+        payload["enable_thinking"] = False
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     started = time.perf_counter()
     raw = _request(config, "POST", "/v1/chat/completions", payload)
     latency_ms = int((time.perf_counter() - started) * 1000)

@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import webbrowser
 from dataclasses import replace
 from pathlib import Path
@@ -15,6 +16,7 @@ from folio.compare import highlight_across
 from folio.config import load_config
 from folio.glossary import load_book_title, load_source_segments
 from folio.llm import chat, ensure_named_model, unload_loaded_llms
+from folio.progress import Progress
 from folio.store import connect, init_schema
 
 
@@ -288,13 +290,20 @@ def run_benchmark() -> Path:
     print("Unloading current LLMs and loading Qwen …")
     unload_loaded_llms(config)
     print("VRAM after unload:", gpu_mem())
-    model_key = ensure_named_model(config, config.glossary_review_model)
+    model_key = ensure_named_model(
+        config,
+        config.glossary_review_model,
+        context_length=config.combiner_context_length,
+    )
     after_load = gpu_mem()
     print(f"Qwen: {model_key}")
     print("VRAM after load:", after_load)
 
     results = []
+    progress = Progress(len(WINDOWS))
+    print(f"Context windows to run: {len(WINDOWS)}")
     for window in WINDOWS:
+        item_started = time.perf_counter()
         packed = window_around(segments, CENTER_SEGMENT, window)
         prompt = PROMPT.format(
             book_title=book_title,
@@ -364,6 +373,8 @@ def run_benchmark() -> Path:
             print("ERROR", error)
         else:
             print((result.text if result else "")[:400])
+        progress.mark(time.perf_counter() - item_started)
+        print(progress.line())
 
     output = DATA_DIR / "context_bench_qwen_p0024.json"
     payload = {

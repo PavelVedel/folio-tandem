@@ -41,12 +41,13 @@ CLI menu steps:
 
 All bat files are in the project root. Before launch you need LM Studio at `http://127.0.0.1:1234` and the `.venv` virtual environment.
 
-- `book.bat` — full path from PDF to PDF. If the book is not in the database yet, it reads the source into SQLite. Then it joins split segments with the combiner, translates pages 1–626 without a glossary, builds a Russian PDF in `data/`, and opens it. If the run stops, the next launch resumes the combiner and translation from the last saved point.
+- `book.bat` — full path from PDF to PDF. If `input/` has one book, it uses that book. If there are several, it asks which one to use. Then it asks whether to rewrite old combiner groups. Answer `N` to resume, or `Y` to rebuild. The default answer comes from `rewrite_combine` in `config.toml`. With `layout = "hybrid"` it finds blocks with Docling and PyMuPDF, lets Qwen merge split lines, translates the groups, builds a Russian PDF in `data/`, and opens it. Hybrid progress is saved in `data/<book>_hybrid/`. If the run stops and rewrite is off, the next launch resumes from the last saved page.
 - `translate.bat` — translation only for pages 1–626. It first asks whether to use the glossary. Answer `N` to enable the combiner. The result is saved to SQLite. This bat does not build a PDF.
 - `glossary.bat` — builds the glossary for the pages in `config.toml` and saves the terms to the database.
 - `compare.bat` — opens an HTML comparison of one page: original, two translation runs, differences, prompt, and timing.
 - `compare_combine.bat` — compares translation of pages 292–293 without combining and with combining. It builds two PDFs and opens them.
 - `context.bat` — runs the short context-summary bench with Qwen and saves an HTML report.
+- `layout.bat` — draws red boxes around the text blocks found on one page. The default page is 15. It writes seven PDFs: current ingest segments, combiner groups, raw PyMuPDF blocks, raw PyMuPDF lines, pdfplumber lines, pdfplumber lines split on large gaps, and Docling layout items.
 
 Without the menu:
 
@@ -73,7 +74,9 @@ The accepted 7B prompt is `prompts/context_sections.txt`. It adds `[Book title]`
 
 If the glossary is enabled, lines such as `operating model translates to ...` are added above the source text.
 
-When `combine_before_translate` is true and the glossary is off, Qwen first groups neighboring segments on each page. Hy-MT then translates the groups.
+When `layout = "hybrid"`, the book path uses Docling to choose block boxes and PyMuPDF to restore the original text, font, size, color, and writing direction. Qwen then groups neighboring hybrid blocks on each page. The combiner model is loaded with `combiner.context_length`, currently 8192, because a dense page does not fit into the 4096-token translation context. Hy-MT translates the groups, and the PDF is rebuilt without validation boxes.
+
+When `layout = "ingest"` and `combine_before_translate` is true and the glossary is off, Qwen first groups neighboring ingest segments on each page. Hy-MT then translates the groups.
 
 ## Validation
 
@@ -112,7 +115,7 @@ Tests do not call LM Studio.
 - Only `paragraph` and `heading` segments are translated.
 - Automatic glossary extraction is noisy and can keep ordinary words.
 - Glossary checks in Russian text handle inflection poorly.
-- Tables, diagrams, and columns can still break because ingest stores PDF blocks as they appear in the file.
+- Tables, diagrams, and columns can still break. The hybrid book path improves block boxes, but some cards and mixed styles are still hard to restore.
 - Original book fonts do not contain Cyrillic, so export uses Georgia fallbacks.
 
 Books, databases, translations, and HTML comparisons stay local and should not go into Git.

@@ -3,10 +3,15 @@ You group PDF text segments before translation.
 Book title: {book_title}
 Page: {page}
 
-Segments are listed in reading order. Each item has id, kind, font, font size, color, italic, bold, bbox and text.
+Do two things, in this order:
+1. Return every input id exactly once.
+2. Merge neighboring segments only when they are pieces of one split paragraph, quote, or sentence.
 
-Decide which neighboring segments belong to the same translation unit.
-Merge segments only when they are parts of one continuous paragraph, quote, or sentence that PDF layout split across lines.
+Do not drop ids.
+Headings, chapter titles, first lines, last lines, short labels, and quote attributions must appear in the JSON.
+If a segment is not merged, still return it as its own group with one id.
+
+Segments are listed in reading order. Each item has id, kind, font, font size, color, italic, bold, bbox and text.
 
 Merge only vertically stacked neighbors with the same style:
 - same bold value
@@ -23,16 +28,32 @@ Do not merge complete sentences that already stand alone.
 Do not merge segments that sit side by side.
 If unsure, do not merge.
 
-Return only JSON:
+Good example.
+Input ids, in order: p0001_s001, p0001_s002, p0001_s003, p0001_s004
+- p0001_s001 is a heading
+- p0001_s002 and p0001_s003 are one paragraph split across two lines
+- p0001_s004 is a quote attribution
+Good output:
 {{
   "groups": [
-    {{"ids": ["p0001_s001", "p0001_s002"]}}
+    {{"ids": ["p0001_s001"]}},
+    {{"ids": ["p0001_s002", "p0001_s003"]}},
+    {{"ids": ["p0001_s004"]}}
   ]
 }}
 
+Bad output, because p0001_s001 and p0001_s004 are missing:
+{{
+  "groups": [
+    {{"ids": ["p0001_s002", "p0001_s003"]}}
+  ]
+}}
+
+Return only JSON.
 Every input id must appear exactly once.
 A group may contain one id.
 Ids inside a group must stay in the given reading order.
+The groups together must list the same ids as the Segments block, in the same order.
 
 Segments:
 {segments_json}

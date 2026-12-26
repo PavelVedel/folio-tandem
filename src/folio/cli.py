@@ -5,17 +5,21 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 import webbrowser
 from pathlib import Path
 
 from folio.combine import combine_pages
+from folio.hybrid import run_hybrid_book
 from folio.compare import list_runs, load_page_rows, write_compare_page
 from folio.config import load_config
 from folio.export_pdf import export_combined_pdf, export_translated_pdf
 from folio.glossary import build_glossary, latest_glossary_run_id, load_glossary_terms
 from folio.glossary_check import run_glossary_check
 from folio.ingest import file_sha256, ingest_pdf, slugify
+from folio.layout_preview import build_layout_previews
 from folio.llm import LmStudioError, ping_and_test
+from folio.progress import print_stage_times
 from folio.store import connect, find_book_by_hash, init_schema, load_summary
 from folio.translate import run_summary, translate_combined_pages, translate_pages
 
@@ -61,6 +65,32 @@ def ask_text(prompt: str, default: str) -> str:
     except EOFError:
         return default
     return raw or default
+
+
+def ask_yes_no(prompt: str, default: str) -> bool:
+    wanted_default = "Y" if default.lower() in {"y", "yes"} else "N"
+    while True:
+        answer = ask_text(prompt, wanted_default).lower()
+        if answer in {"y", "yes"}:
+            return True
+        if answer in {"n", "no"}:
+            return False
+        print("Enter Y or N.")
+
+
+def ask_book_number(maximum: int) -> int | None:
+    while True:
+        try:
+            raw = input("Book number: ").strip()
+        except EOFError:
+            return None
+        if not raw:
+            return None
+        if raw.isdigit():
+            value = int(raw)
+            if 1 <= value <= maximum:
+                return value
+        print("Enter a number from the list.")
 
 
 def print_books(pdfs: list[Path]) -> None:
@@ -292,11 +322,15 @@ def run_book(
     config = load_config()
     start = page_from if page_from is not None else config.page_from
     end = page_to if page_to is not None else config.page_to
+    book_started = time.perf_counter()
+    stages: list[tuple[str, float]] = []
 
     if already_ingested(pdf_path) is None:
+        stage_started = time.perf_counter()
         print(f"Reading {pdf_path.name} …")
         extract, result, dump_path = ingest_pdf(pdf_path, DATA_DIR, replace=False)
         print_summary(result.db_path, dump_path, extract.empty_pages)
+        stages.append(("pdf read", time.perf_counter() - stage_started))
     else:
         print("The book is already in the database. Skipping the PDF read.")
 
@@ -304,16 +338,45 @@ def run_book(
     if db_path is None:
         return 1
 
+    rewrite_combine = ask_yes_no(
+        "Rewrite layout, combiner, and translations?",
+        "Y" if config.rewrite_combine else "N",
+    )
+
+    if config.layout == "hybrid":
+        print(f"Building hybrid PDF: pages {start}-{end}")
+        if rewrite_combine:
+            print("Rewriting hybrid layout, combiner groups, and translations.")
+        try:
+            output_path = run_hybrid_book(
+                pdf_path,
+                db_path,
+                page_from=start,
+                page_to=end,
+                rewrite=rewrite_combine,
+                total_started=book_started,
+                extra_stages=stages,
+            )
+        except LmStudioError as exc:
+            print(exc)
+            return 1
+        open_report(output_path)
+        return 0
+
     print(f"Building PDF: pages {start}-{end}")
     print("1/3 Combiner …")
+    stage_started = time.perf_counter()
+    if rewrite_combine:
+        print("Rewriting combiner groups. A new combine run will replace the old one for this book path.")
     combine_run_id = combine_pages(
         db_path,
         config,
         page_from=start,
         page_to=end,
-        resume=True,
+        resume=not rewrite_combine,
     )
     print(f"Groups: combine run #{combine_run_id}")
+    stages.append(("combiner", time.perf_counter() - stage_started))
 
     print("Checking LM Studio and the translation model …")
     try:
@@ -325,6 +388,7 @@ def run_book(
     print(f"Test translation: {test.text}")
 
     print("2/3 Translation …")
+    stage_started = time.perf_counter()
     run_id = translate_combined_pages(
         db_path,
         config,
@@ -332,13 +396,15 @@ def run_book(
         page_from=start,
         page_to=end,
         run_name=f"p{start}-{end}-combined",
-        resume=True,
+        resume=not rewrite_combine,
     )
     summary = run_summary(db_path, run_id)
     print(f"Done. Run #{run_id}: {summary['run']['name']}")
     print(f"Statuses: {summary['statuses']}")
+    stages.append(("translation", time.perf_counter() - stage_started))
 
     print("3/3 Building PDF …")
+    stage_started = time.perf_counter()
     output_path = DATA_DIR / f"{slugify(pdf_path.name)}_ru.pdf"
     export_combined_pdf(
         pdf_path,
@@ -349,7 +415,9 @@ def run_book(
         page_from=start,
         page_to=end,
     )
+    stages.append(("pdf", time.perf_counter() - stage_started))
     print(f"PDF: {output_path}")
+    print_stage_times(stages, book_started)
     open_report(output_path)
     return 0
 
@@ -442,6 +510,18 @@ def run_compare_combine(pdf_path: Path, *, page_from: int, page_to: int) -> int:
     return 0
 
 
+def run_layout(pdf_path: Path, *, page: int | None = None) -> int:
+    db_path = require_db(pdf_path)
+    if db_path is None:
+        return 1
+    chosen = page if page is not None else int(ask_text("Page to inspect", "15"))
+    print(f"Drawing text boxes for page {chosen} …")
+    outputs = build_layout_previews(pdf_path, db_path, chosen)
+    for path in outputs:
+        open_report(path)
+    return 0
+
+
 def run_compare(pdf_path: Path) -> int:
     db_path = require_db(pdf_path)
     if db_path is None:
@@ -502,9 +582,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pdf", type=Path, help="PDF path; skips the numbered picker")
     parser.add_argument("--replace", action="store_true", help="Overwrite an existing ingest")
     parser.add_argument("--list", action="store_true", help="List PDFs in input/ and exit")
-    parser.add_argument("--step", choices=["ingest", "glossary", "glossary-check", "translate", "compare", "compare-combine", "book"])
+    parser.add_argument("--step", choices=["ingest", "glossary", "glossary-check", "translate", "compare", "compare-combine", "book", "layout"])
     parser.add_argument("--glossary", action="store_true", help="Use glossary during translate")
-    parser.add_argument("--page", type=int, default=16, help="Page for compare")
+    parser.add_argument("--page", type=int, help="Page for compare or layout preview")
     parser.add_argument("--page-from", type=int, help="First page to translate")
     parser.add_argument("--page-to", type=int, help="Last page to translate")
     parser.add_argument("--run-a", type=int, help="First run id for compare")
@@ -512,7 +592,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def resolve_pdf(args: argparse.Namespace) -> Path | None:
+def resolve_pdf(args: argparse.Namespace, *, ask: bool = False) -> Path | None:
     if args.pdf:
         pdf_path = args.pdf if args.pdf.is_absolute() else (ROOT / args.pdf)
         if not pdf_path.exists():
@@ -520,7 +600,18 @@ def resolve_pdf(args: argparse.Namespace) -> Path | None:
             return None
         return pdf_path
     pdfs = list_pdfs(INPUT_DIR)
-    return pdfs[0] if len(pdfs) == 1 else None
+    if not pdfs:
+        print(f"There is no PDF in {INPUT_DIR}. Put a file there and run again.")
+        return None
+    if not ask or len(pdfs) == 1:
+        if ask:
+            print(f"Book: {pdfs[0].name}")
+        return pdfs[0] if len(pdfs) == 1 else None
+    print_books(pdfs)
+    choice = ask_book_number(len(pdfs))
+    if choice is None:
+        return None
+    return pdfs[choice - 1]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -533,6 +624,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if pdfs else 1
 
     if args.step:
+        if args.step == "book":
+            pdf_path = resolve_pdf(args, ask=True)
+            if pdf_path is None:
+                print("Choose a book from input/.")
+                return 1
+            return run_book(
+                pdf_path,
+                page_from=args.page_from,
+                page_to=args.page_to,
+            )
         pdf_path = resolve_pdf(args)
         if pdf_path is None:
             print("Pass --pdf, or keep exactly one book in input/.")
@@ -550,12 +651,8 @@ def main(argv: list[str] | None = None) -> int:
                 page_from=args.page_from,
                 page_to=args.page_to,
             )
-        if args.step == "book":
-            return run_book(
-                pdf_path,
-                page_from=args.page_from,
-                page_to=args.page_to,
-            )
+        if args.step == "layout":
+            return run_layout(pdf_path, page=args.page)
         if args.step == "compare-combine":
             return run_compare_combine(
                 pdf_path,
@@ -572,9 +669,10 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             run_a = args.run_a or (runs[-2]["id"] if len(runs) > 1 else runs[0]["id"])
             run_b = args.run_b or runs[-1]["id"]
-            output = DATA_DIR / f"compare_p{args.page:04d}_r{run_a}_r{run_b}.html"
-            write_compare_page(db_path, output, page=args.page, run_a_id=run_a, run_b_id=run_b)
-            print_compare(db_path, args.page, run_a, run_b)
+            page = args.page or 16
+            output = DATA_DIR / f"compare_p{page:04d}_r{run_a}_r{run_b}.html"
+            write_compare_page(db_path, output, page=page, run_a_id=run_a, run_b_id=run_b)
+            print_compare(db_path, page, run_a, run_b)
             print(f"Report: {output}")
             open_report(output)
             return 0
